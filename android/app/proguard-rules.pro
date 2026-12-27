@@ -11,10 +11,11 @@
 -keep class com.facebook.hermes.unicode.** { *; }
 -keep class com.facebook.jni.** { *; }
 
-# Reanimated & Worklets
+# Reanimated, Worklets & Gesture Handler
 -dontwarn com.swmansion.reanimated.**
 -keep class com.swmansion.reanimated.** { *; }
 -keep class com.swmansion.worklets.** { *; }
+-keep class com.swmansion.gesturehandler.** { *; }
 
 # MMKV & Nitro Modules
 -keep class com.margelo.nitro.** { *; }

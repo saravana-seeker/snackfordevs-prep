@@ -1,8 +1,9 @@
-import React, {useMemo, useState} from 'react';
+import React, {useCallback, useMemo, useRef, useState} from 'react';
 import {Pressable, StyleSheet, Text, View} from 'react-native';
 import {NativeStackScreenProps} from '@react-navigation/native-stack';
+import {useSharedValue} from 'react-native-reanimated';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import {FlashCard} from '../components/FlashCard';
+import {FlashCard, FlashCardHandle} from '../components/FlashCard';
 import {getCardById} from '../data';
 import {Flashcard} from '../data/types';
 import {
@@ -16,6 +17,15 @@ import {colors, radii, spacing, typography} from '../theme/tokens';
 import {RootStackParamList} from './types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Study'>;
+
+interface HistoryEntry {
+  queue: Flashcard[];
+  index: number;
+  reviewedCount: number;
+  missedIds: string[];
+  cardId: string;
+  wasMasteredBefore: boolean;
+}
 
 export function StudyScreen({navigation, route}: Props): React.JSX.Element {
   const insets = useSafeAreaInsets();
@@ -37,6 +47,10 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
   );
   const [reviewedCount, setReviewedCount] = useState(0);
   const [missedIds, setMissedIds] = useState<string[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+
+  const topCardRef = useRef<FlashCardHandle>(null);
+  const topDragProgress = useSharedValue(0);
 
   const currentCard = queue[index];
 
@@ -48,54 +62,97 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
     setBookmarkedIds(updated.bookmarkedIds);
   };
 
-  const finishSession = (
-    nextReviewedCount: number,
-    nextMissedIds: string[],
-  ) => {
-    recordStudySession();
-    const missedSet = new Set(nextMissedIds);
-    const masteredInSession = initialCards.filter(
-      c => !missedSet.has(c.id),
-    ).length;
+  const finishSession = useCallback(
+    (nextReviewedCount: number, nextMissedIds: string[]) => {
+      recordStudySession();
+      const missedSet = new Set(nextMissedIds);
+      const masteredInSession = initialCards.filter(
+        c => !missedSet.has(c.id),
+      ).length;
 
-    navigation.replace('Summary', {
-      reviewedCount: nextReviewedCount,
-      masteredCount: masteredInSession,
-      missedCardIds: nextMissedIds,
-      title,
-    });
-  };
+      navigation.replace('Summary', {
+        reviewedCount: nextReviewedCount,
+        masteredCount: masteredInSession,
+        missedCardIds: nextMissedIds,
+        title,
+      });
+    },
+    [initialCards, navigation, title],
+  );
 
-  const handleGotIt = () => {
-    if (!currentCard) {
+  const handleSwipeComplete = useCallback(
+    (direction: 'left' | 'right') => {
+      if (!currentCard) {
+        return;
+      }
+
+      const prevProgress = getProgress();
+      const wasMasteredBefore = prevProgress.masteredIds.includes(
+        currentCard.id,
+      );
+
+      setHistory(prev => [
+        ...prev,
+        {
+          queue,
+          index,
+          reviewedCount,
+          missedIds,
+          cardId: currentCard.id,
+          wasMasteredBefore,
+        },
+      ]);
+
+      const nextReviewed = reviewedCount + 1;
+      setReviewedCount(nextReviewed);
+      setIsFlipped(false);
+      topDragProgress.value = 0;
+
+      if (direction === 'right') {
+        markMastered(currentCard.id);
+        if (index + 1 >= queue.length) {
+          finishSession(nextReviewed, missedIds);
+        } else {
+          setIndex(prev => prev + 1);
+        }
+      } else {
+        unmarkMastered(currentCard.id);
+        const nextMissed = missedIds.includes(currentCard.id)
+          ? missedIds
+          : [...missedIds, currentCard.id];
+        setMissedIds(nextMissed);
+        setQueue(prev => [...prev, currentCard]);
+        setIndex(prev => prev + 1);
+      }
+    },
+    [
+      currentCard,
+      finishSession,
+      index,
+      missedIds,
+      queue,
+      reviewedCount,
+      topDragProgress,
+    ],
+  );
+
+  const handleUndo = () => {
+    if (history.length === 0) {
       return;
     }
-    markMastered(currentCard.id);
-    const nextReviewed = reviewedCount + 1;
-    setReviewedCount(nextReviewed);
-    setIsFlipped(false);
-
-    if (index + 1 >= queue.length) {
-      finishSession(nextReviewed, missedIds);
+    const last = history[history.length - 1];
+    if (last.wasMasteredBefore) {
+      markMastered(last.cardId);
     } else {
-      setIndex(prev => prev + 1);
+      unmarkMastered(last.cardId);
     }
-  };
-
-  const handleReviewAgain = () => {
-    if (!currentCard) {
-      return;
-    }
-    unmarkMastered(currentCard.id);
-    const nextReviewed = reviewedCount + 1;
-    const nextMissed = missedIds.includes(currentCard.id)
-      ? missedIds
-      : [...missedIds, currentCard.id];
-    setReviewedCount(nextReviewed);
-    setMissedIds(nextMissed);
+    topDragProgress.value = 0;
     setIsFlipped(false);
-    setQueue(prev => [...prev, currentCard]);
-    setIndex(prev => prev + 1);
+    setQueue(last.queue);
+    setIndex(last.index);
+    setReviewedCount(last.reviewedCount);
+    setMissedIds(last.missedIds);
+    setHistory(prev => prev.slice(0, -1));
   };
 
   if (!currentCard) {
@@ -117,6 +174,7 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
   }
 
   const isBookmarked = bookmarkedIds.includes(currentCard.id);
+  const visibleCards = queue.slice(index, index + 3);
 
   return (
     <View
@@ -144,27 +202,65 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
           </Text>
         </View>
 
-        <Pressable
-          onPress={handleToggleBookmark}
-          hitSlop={10}
-          style={styles.iconBtn}>
-          <Text
+        <View style={styles.headerRight}>
+          <Pressable
+            onPress={handleUndo}
+            disabled={history.length === 0}
+            hitSlop={8}
             style={[
-              styles.bookmarkText,
-              isBookmarked && styles.bookmarkActive,
+              styles.undoPill,
+              history.length === 0 && styles.undoPillDisabled,
             ]}>
-            {isBookmarked ? '★' : '☆'}
-          </Text>
-        </Pressable>
+            <Text
+              style={[
+                styles.undoText,
+                history.length === 0 && styles.undoTextDisabled,
+              ]}>
+              Undo
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={handleToggleBookmark}
+            hitSlop={10}
+            style={styles.iconBtn}>
+            <Text
+              style={[
+                styles.bookmarkText,
+                isBookmarked && styles.bookmarkActive,
+              ]}>
+              {isBookmarked ? '★' : '☆'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       <View style={styles.cardArea}>
-        <FlashCard
-          card={currentCard}
-          isFlipped={isFlipped}
-          onFlipChange={setIsFlipped}
-        />
+        {visibleCards
+          .map((card, stackPosition) => ({card, stackPosition}))
+          .reverse()
+          .map(({card, stackPosition}) => {
+            const isTop = stackPosition === 0;
+            const queueIndex = index + stackPosition;
+            return (
+              <FlashCard
+                key={`${card.id}-${queueIndex}`}
+                ref={isTop ? topCardRef : undefined}
+                card={card}
+                isTop={isTop}
+                stackPosition={stackPosition}
+                topDragProgress={topDragProgress}
+                isFlipped={isTop ? isFlipped : false}
+                onFlipChange={setIsFlipped}
+                onSwipeComplete={handleSwipeComplete}
+              />
+            );
+          })}
       </View>
+
+      <Text style={styles.stackHelperText}>
+        Tap to flip • Swipe right (Got It) or left (Review)
+      </Text>
 
       <View style={styles.bottomBar}>
         {!isFlipped ? (
@@ -174,7 +270,7 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
         ) : (
           <View style={styles.actionRow}>
             <Pressable
-              onPress={handleReviewAgain}
+              onPress={() => topCardRef.current?.swipeOut('left')}
               style={({pressed}) => [
                 styles.actionBtn,
                 styles.reviewBtn,
@@ -184,7 +280,7 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
             </Pressable>
 
             <Pressable
-              onPress={handleGotIt}
+              onPress={() => topCardRef.current?.swipeOut('right')}
               style={({pressed}) => [
                 styles.actionBtn,
                 styles.gotItBtn,
@@ -210,7 +306,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: spacing.sm,
-    gap: spacing.md,
+    gap: spacing.sm,
   },
   iconBtn: {
     width: 40,
@@ -231,6 +327,29 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
   },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  undoPill: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  undoPillDisabled: {
+    opacity: 0.4,
+  },
+  undoText: {
+    ...typography.badge,
+    color: colors.textPrimary,
+  },
+  undoTextDisabled: {
+    color: colors.textMuted,
+  },
   deckTitle: {
     ...typography.bodyBold,
     fontSize: 15,
@@ -247,7 +366,15 @@ const styles = StyleSheet.create({
   },
   cardArea: {
     flex: 1,
-    marginVertical: spacing.md,
+    marginTop: spacing.md,
+    marginBottom: spacing.xl,
+    position: 'relative',
+  },
+  stackHelperText: {
+    ...typography.caption,
+    fontSize: 12,
+    textAlign: 'center',
+    marginBottom: spacing.sm,
   },
   bottomBar: {
     minHeight: 56,
