@@ -76,11 +76,34 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      - name: Validate Release Signing Secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for var in ANDROID_KEYSTORE_BASE64 RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub secret: $var"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::Aborting release build to avoid generating a debug-signed AAB. Configure all 4 signing secrets in Repository Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
       - name: Decode Release Keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+          if [ ! -s android/app/release.keystore ]; then
+            echo "::error::Decoded release.keystore is empty. Check ANDROID_KEYSTORE_BASE64."
+            exit 1
+          fi
 
       - name: Build Release AAB
         env:
@@ -89,6 +112,108 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: cd android && ./gradlew bundleRelease
+
+      - name: Verify Release Artifacts & 16 KB ELF Alignment
+        run: |
+          set -euo pipefail
+
+          AAB="android/app/build/outputs/bundle/release/app-release.aab"
+          MAPPING="android/app/build/outputs/mapping/release/mapping.txt"
+          SYMBOLS="android/app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip"
+
+          echo "=== Release Artifact Check ==="
+          for f in "$AAB" "$MAPPING" "$SYMBOLS"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Missing or empty release artifact: $f"
+              exit 1
+            fi
+            size_human=$(du -h "$f" | cut -f1)
+            size_bytes=$(wc -c < "$f" | tr -d ' ')
+            echo "PASS: $f (${size_human}, ${size_bytes} bytes)"
+          done
+
+          echo ""
+          echo "=== 16 KB (0x4000) Page-Size ELF LOAD Alignment Check (arm64-v8a) ==="
+          READELF_BIN=""
+          if command -v readelf >/dev/null 2>&1; then
+            READELF_BIN="readelf -lW"
+          else
+            LLVM_READELF=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -name "llvm-readelf" 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LLVM_READELF" ]; then
+              READELF_BIN="$LLVM_READELF -l"
+            else
+              echo "::error::Neither readelf nor llvm-readelf is available on PATH."
+              exit 1
+            fi
+          fi
+          echo "Using: $READELF_BIN"
+
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          unzip -q -o "$AAB" 'base/lib/arm64-v8a/*.so' -d "$TMP_DIR"
+          shopt -s nullglob
+          SO_FILES=("$TMP_DIR"/base/lib/arm64-v8a/*.so)
+          if [ "${#SO_FILES[@]}" -eq 0 ]; then
+            echo "::error::No arm64-v8a .so files found in $AAB"
+            exit 1
+          fi
+
+          # Format table header
+          printf "| %-42s | %-18s | %-6s |\n" "Library" "Min LOAD Align" "Status"
+          printf "| %s | %s | %s |\n" "------------------------------------------" "------------------" "------"
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### 16 KB Page-Size Alignment (arm64-v8a)"
+              echo ""
+              echo "| Library | Min LOAD Align | Status |"
+              echo "| --- | --- | --- |"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          FAILED=0
+          for so in "${SO_FILES[@]}"; do
+            name=$(basename "$so")
+            aligns=$($READELF_BIN "$so" | awk '/^[[:space:]]*LOAD[[:space:]]/ { print $NF }')
+            if [ -z "$aligns" ]; then
+              status="FAIL"
+              min_hex="none"
+              FAILED=1
+            else
+              min_dec=""
+              min_hex=""
+              ok=1
+              for a in $aligns; do
+                dec=$((a))
+                if [ -z "$min_dec" ] || [ "$dec" -lt "$min_dec" ]; then
+                  min_dec=$dec
+                  min_hex=$a
+                fi
+                if [ "$dec" -lt 16384 ] || [ $((dec % 16384)) -ne 0 ]; then
+                  ok=0
+                fi
+              done
+              if [ "$ok" -eq 1 ]; then
+                status="PASS"
+              else
+                status="FAIL"
+                FAILED=1
+              fi
+            fi
+
+            printf "| %-42s | %-18s | %-6s |\n" "$name" "$min_hex" "$status"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "| \`$name\` | \`$min_hex\` | $status |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::error::One or more arm64-v8a native libraries are NOT 16 KB (0x4000) page-size aligned."
+            exit 1
+          fi
+          echo ""
+          echo "All ${#SO_FILES[@]} arm64-v8a libraries passed 16 KB (0x4000) page-size alignment."
 
       - name: Upload Release AAB
         uses: actions/upload-artifact@v4
