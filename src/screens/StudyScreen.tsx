@@ -1,4 +1,10 @@
-import React, {useCallback, useMemo, useRef, useState} from 'react';
+import React, {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {Pressable, StyleSheet, Text, View} from 'react-native';
 import {NativeStackScreenProps} from '@react-navigation/native-stack';
 import {useSharedValue} from 'react-native-reanimated';
@@ -41,7 +47,8 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
 
   const [queue, setQueue] = useState<Flashcard[]>(initialCards);
   const [index, setIndex] = useState(0);
-  const [isFlipped, setIsFlipped] = useState(false);
+  const [hasFlippedCurrent, setHasFlippedCurrent] = useState(false);
+  const [isTransitioning, setIsTransitioning] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>(
     () => getProgress().bookmarkedIds,
   );
@@ -50,9 +57,14 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
   const topCardRef = useRef<FlashCardHandle>(null);
-  const topDragProgress = useSharedValue(0);
+  const dragProgress = useSharedValue(0);
 
   const currentCard = queue[index];
+  const topCardId = currentCard?.id ?? '';
+
+  useLayoutEffect(() => {
+    dragProgress.value = 0;
+  }, [topCardId, dragProgress]);
 
   const handleToggleBookmark = () => {
     if (!currentCard) {
@@ -80,9 +92,14 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
     [initialCards, navigation, title],
   );
 
-  const handleSwipeComplete = useCallback(
+  const handleSwipeStart = useCallback(() => {
+    setIsTransitioning(true);
+  }, []);
+
+  const advanceDeck = useCallback(
     (direction: 'left' | 'right') => {
       if (!currentCard) {
+        setIsTransitioning(false);
         return;
       }
 
@@ -105,8 +122,8 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
 
       const nextReviewed = reviewedCount + 1;
       setReviewedCount(nextReviewed);
-      setIsFlipped(false);
-      topDragProgress.value = 0;
+      setHasFlippedCurrent(false);
+      setIsTransitioning(false);
 
       if (direction === 'right') {
         markMastered(currentCard.id);
@@ -125,19 +142,11 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
         setIndex(prev => prev + 1);
       }
     },
-    [
-      currentCard,
-      finishSession,
-      index,
-      missedIds,
-      queue,
-      reviewedCount,
-      topDragProgress,
-    ],
+    [currentCard, finishSession, index, missedIds, queue, reviewedCount],
   );
 
   const handleUndo = () => {
-    if (history.length === 0) {
+    if (history.length === 0 || isTransitioning) {
       return;
     }
     const last = history[history.length - 1];
@@ -146,8 +155,8 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
     } else {
       unmarkMastered(last.cardId);
     }
-    topDragProgress.value = 0;
-    setIsFlipped(false);
+    dragProgress.value = 0;
+    setHasFlippedCurrent(false);
     setQueue(last.queue);
     setIndex(last.index);
     setReviewedCount(last.reviewedCount);
@@ -205,16 +214,18 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
         <View style={styles.headerRight}>
           <Pressable
             onPress={handleUndo}
-            disabled={history.length === 0}
+            disabled={history.length === 0 || isTransitioning}
             hitSlop={8}
             style={[
               styles.undoPill,
-              history.length === 0 && styles.undoPillDisabled,
+              (history.length === 0 || isTransitioning) &&
+                styles.undoPillDisabled,
             ]}>
             <Text
               style={[
                 styles.undoText,
-                history.length === 0 && styles.undoTextDisabled,
+                (history.length === 0 || isTransitioning) &&
+                  styles.undoTextDisabled,
               ]}>
               Undo
             </Text>
@@ -237,22 +248,20 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
 
       <View style={styles.cardArea}>
         {visibleCards
-          .map((card, stackPosition) => ({card, stackPosition}))
+          .map((card, stackIndex) => ({card, stackIndex}))
           .reverse()
-          .map(({card, stackPosition}) => {
-            const isTop = stackPosition === 0;
-            const queueIndex = index + stackPosition;
+          .map(({card, stackIndex}) => {
+            const isTop = stackIndex === 0;
             return (
               <FlashCard
-                key={`${card.id}-${queueIndex}`}
+                key={card.id}
                 ref={isTop ? topCardRef : undefined}
                 card={card}
-                isTop={isTop}
-                stackPosition={stackPosition}
-                topDragProgress={topDragProgress}
-                isFlipped={isTop ? isFlipped : false}
-                onFlipChange={setIsFlipped}
-                onSwipeComplete={handleSwipeComplete}
+                stackIndex={stackIndex}
+                dragProgress={dragProgress}
+                onFlipChange={isTop ? setHasFlippedCurrent : undefined}
+                onSwipeStart={isTop ? handleSwipeStart : undefined}
+                onSwipeComplete={advanceDeck}
               />
             );
           })}
@@ -263,28 +272,30 @@ export function StudyScreen({navigation, route}: Props): React.JSX.Element {
       </Text>
 
       <View style={styles.bottomBar}>
-        {!isFlipped ? (
+        {!hasFlippedCurrent ? (
           <View style={styles.hintBar}>
             <Text style={styles.hintText}>Tap card to flip</Text>
           </View>
         ) : (
           <View style={styles.actionRow}>
             <Pressable
+              disabled={isTransitioning}
               onPress={() => topCardRef.current?.swipeOut('left')}
               style={({pressed}) => [
                 styles.actionBtn,
                 styles.reviewBtn,
-                pressed && styles.btnPressed,
+                (pressed || isTransitioning) && styles.btnPressed,
               ]}>
               <Text style={styles.reviewBtnText}>Review Again</Text>
             </Pressable>
 
             <Pressable
+              disabled={isTransitioning}
               onPress={() => topCardRef.current?.swipeOut('right')}
               style={({pressed}) => [
                 styles.actionBtn,
                 styles.gotItBtn,
-                pressed && styles.btnPressed,
+                (pressed || isTransitioning) && styles.btnPressed,
               ]}>
               <Text style={styles.gotItBtnText}>Got It</Text>
             </Pressable>

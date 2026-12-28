@@ -1,10 +1,13 @@
 import React, {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
+  useRef,
   useState,
 } from 'react';
 import {
+  GestureResponderEvent,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,6 +17,7 @@ import {
 } from 'react-native';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
 import Animated, {
+  Easing,
   interpolate,
   SharedValue,
   useAnimatedStyle,
@@ -31,11 +35,10 @@ export interface FlashCardHandle {
 
 interface FlashCardProps {
   card: Flashcard;
-  isTop: boolean;
-  stackPosition: number; // 0 = top, 1 = second, 2 = third
-  topDragProgress: SharedValue<number>;
-  isFlipped: boolean;
-  onFlipChange: (flipped: boolean) => void;
+  stackIndex: number; // 0 = top, 1 = second, 2 = third
+  dragProgress: SharedValue<number>;
+  onFlipChange?: (flipped: boolean) => void;
+  onSwipeStart?: () => void;
   onSwipeComplete: (direction: 'left' | 'right') => void;
 }
 
@@ -43,68 +46,111 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
   function FlashCard(
     {
       card,
-      isTop,
-      stackPosition,
-      topDragProgress,
-      isFlipped,
+      stackIndex,
+      dragProgress,
       onFlipChange,
+      onSwipeStart,
       onSwipeComplete,
     },
     ref,
   ): React.JSX.Element {
     const {width: screenWidth} = useWindowDimensions();
     const swipeThreshold = screenWidth * 0.28;
+    const dragDistanceRange = screenWidth * 0.75;
 
     const translateX = useSharedValue(0);
-    const rotation = useSharedValue(0);
+    const flipProgress = useSharedValue(0);
     const isExiting = useSharedValue(false);
+    const enterOpacity = useSharedValue(stackIndex === 2 ? 0 : 1);
+
+    const [isFlipped, setIsFlipped] = useState(false);
+    const isFlippedRef = useRef(false);
     const [trapExpanded, setTrapExpanded] = useState(false);
 
     useEffect(() => {
-      rotation.value = withTiming(isFlipped ? 180 : 0, {duration: 320});
-    }, [isFlipped, rotation]);
-
-    useEffect(() => {
-      if (!isTop) {
-        setTrapExpanded(false);
+      if (stackIndex === 2) {
+        enterOpacity.value = withTiming(1, {duration: 180});
+      } else {
+        enterOpacity.value = 1;
       }
-    }, [isTop]);
+    }, [stackIndex, enterOpacity]);
 
-    const runSwipeOut = (direction: 'left' | 'right') => {
-      if (isExiting.value) {
+    const toggleFlip = useCallback(() => {
+      if (stackIndex !== 0 || isExiting.value) {
         return;
       }
-      isExiting.value = true;
-      const targetX =
-        direction === 'right' ? screenWidth * 1.35 : -screenWidth * 1.35;
-      topDragProgress.value = withTiming(1, {duration: 220});
-      translateX.value = withTiming(targetX, {duration: 220}, finished => {
-        if (finished) {
-          scheduleOnRN(onSwipeComplete, direction);
-        }
+      const nextFlipped = !isFlippedRef.current;
+      isFlippedRef.current = nextFlipped;
+      setIsFlipped(nextFlipped);
+      flipProgress.value = withTiming(nextFlipped ? 1 : 0, {
+        duration: 360,
+        easing: Easing.out(Easing.cubic),
       });
-    };
+      onFlipChange?.(nextFlipped);
+    }, [flipProgress, isExiting, onFlipChange, stackIndex]);
 
-    useImperativeHandle(ref, () => ({
-      swipeOut: (direction: 'left' | 'right') => {
-        runSwipeOut(direction);
+    const handleTrapPress = useCallback((e: GestureResponderEvent) => {
+      e.stopPropagation();
+      setTrapExpanded(prev => !prev);
+    }, []);
+
+    const runSwipeOut = useCallback(
+      (direction: 'left' | 'right') => {
+        if (stackIndex !== 0 || isExiting.value) {
+          return;
+        }
+        isExiting.value = true;
+        onSwipeStart?.();
+        const targetX =
+          direction === 'right' ? screenWidth * 1.25 : -screenWidth * 1.25;
+        dragProgress.value = withTiming(1, {
+          duration: 240,
+          easing: Easing.out(Easing.quad),
+        });
+        translateX.value = withTiming(
+          targetX,
+          {duration: 240, easing: Easing.out(Easing.quad)},
+          finished => {
+            if (finished) {
+              scheduleOnRN(onSwipeComplete, direction);
+            }
+          },
+        );
       },
-    }));
+      [
+        dragProgress,
+        isExiting,
+        onSwipeComplete,
+        onSwipeStart,
+        screenWidth,
+        stackIndex,
+        translateX,
+      ],
+    );
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        swipeOut: (direction: 'left' | 'right') => {
+          runSwipeOut(direction);
+        },
+      }),
+      [runSwipeOut],
+    );
 
     const panGesture = Gesture.Pan()
-      .enabled(isTop)
-      .activeOffsetX([-20, 20])
-      .failOffsetY([-12, 12])
+      .enabled(stackIndex === 0)
+      .activeOffsetX([-18, 18])
+      .failOffsetY([-10, 10])
       .onUpdate(event => {
         if (isExiting.value) {
           return;
         }
         translateX.value = event.translationX;
-        const progress = Math.min(
-          Math.abs(event.translationX) / swipeThreshold,
+        dragProgress.value = Math.min(
+          Math.abs(event.translationX) / dragDistanceRange,
           1,
         );
-        topDragProgress.value = progress;
       })
       .onEnd(event => {
         if (isExiting.value) {
@@ -117,22 +163,32 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
 
         if (goRight || goLeft) {
           isExiting.value = true;
+          if (onSwipeStart) {
+            scheduleOnRN(onSwipeStart);
+          }
           const direction: 'left' | 'right' = goRight ? 'right' : 'left';
-          const targetX = goRight ? screenWidth * 1.35 : -screenWidth * 1.35;
-          topDragProgress.value = withTiming(1, {duration: 200});
-          translateX.value = withTiming(targetX, {duration: 200}, finished => {
-            if (finished) {
-              scheduleOnRN(onSwipeComplete, direction);
-            }
+          const targetX = goRight ? screenWidth * 1.25 : -screenWidth * 1.25;
+          dragProgress.value = withTiming(1, {
+            duration: 240,
+            easing: Easing.out(Easing.quad),
           });
+          translateX.value = withTiming(
+            targetX,
+            {duration: 240, easing: Easing.out(Easing.quad)},
+            finished => {
+              if (finished) {
+                scheduleOnRN(onSwipeComplete, direction);
+              }
+            },
+          );
         } else {
-          topDragProgress.value = withSpring(0, {damping: 18, stiffness: 180});
+          dragProgress.value = withSpring(0, {damping: 18, stiffness: 180});
           translateX.value = withSpring(0, {damping: 18, stiffness: 180});
         }
       });
 
     const cardStackStyle = useAnimatedStyle(() => {
-      if (stackPosition === 0) {
+      if (stackIndex === 0) {
         const rotateZ = interpolate(
           translateX.value,
           [-screenWidth, 0, screenWidth],
@@ -142,24 +198,28 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
           opacity: 1,
           transform: [
             {translateX: translateX.value},
+            {translateY: 0},
+            {scale: 1},
             {rotateZ: `${rotateZ}deg`},
           ],
         };
       }
 
-      if (stackPosition === 1) {
-        const scale = interpolate(topDragProgress.value, [0, 1], [0.95, 1]);
-        const translateY = interpolate(topDragProgress.value, [0, 1], [12, 0]);
-        const opacity = interpolate(topDragProgress.value, [0, 1], [0.88, 1]);
+      if (stackIndex === 1) {
+        const scale = interpolate(dragProgress.value, [0, 1], [0.94, 1.0]);
+        const translateY = interpolate(dragProgress.value, [0, 1], [14, 0]);
+        const opacity = interpolate(dragProgress.value, [0, 1], [0.88, 1.0]);
         return {
           opacity,
           transform: [{translateY}, {scale}],
         };
       }
 
-      const scale = interpolate(topDragProgress.value, [0, 1], [0.9, 0.95]);
-      const translateY = interpolate(topDragProgress.value, [0, 1], [24, 12]);
-      const opacity = interpolate(topDragProgress.value, [0, 1], [0.7, 0.88]);
+      const scale = interpolate(dragProgress.value, [0, 1], [0.88, 0.94]);
+      const translateY = interpolate(dragProgress.value, [0, 1], [28, 14]);
+      const opacity =
+        enterOpacity.value *
+        interpolate(dragProgress.value, [0, 1], [0.6, 0.88]);
       return {
         opacity,
         transform: [{translateY}, {scale}],
@@ -167,7 +227,7 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
     });
 
     const rightBadgeStyle = useAnimatedStyle(() => {
-      if (!isTop) {
+      if (stackIndex !== 0) {
         return {opacity: 0};
       }
       const opacity = interpolate(translateX.value, [30, 90], [0, 1], 'clamp');
@@ -175,7 +235,7 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
     });
 
     const leftBadgeStyle = useAnimatedStyle(() => {
-      if (!isTop) {
+      if (stackIndex !== 0) {
         return {opacity: 0};
       }
       const opacity = interpolate(
@@ -188,31 +248,32 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
     });
 
     const frontAnimatedStyle = useAnimatedStyle(() => {
-      const rotateY = interpolate(rotation.value, [0, 180], [0, 180]);
+      const rotateY = interpolate(flipProgress.value, [0, 1], [0, 180]);
       const opacity = interpolate(
-        rotation.value,
-        [0, 89, 90, 180],
+        flipProgress.value,
+        [0, 0.49, 0.5, 1],
         [1, 1, 0, 0],
       );
       return {
         opacity,
-        transform: [{perspective: 1000}, {rotateY: `${rotateY}deg`}],
+        transform: [{perspective: 1200}, {rotateY: `${rotateY}deg`}],
       };
     });
 
     const backAnimatedStyle = useAnimatedStyle(() => {
-      const rotateY = interpolate(rotation.value, [0, 180], [180, 360]);
+      const rotateY = interpolate(flipProgress.value, [0, 1], [180, 360]);
       const opacity = interpolate(
-        rotation.value,
-        [0, 90, 91, 180],
+        flipProgress.value,
+        [0, 0.49, 0.5, 1],
         [0, 0, 1, 1],
       );
       return {
         opacity,
-        transform: [{perspective: 1000}, {rotateY: `${rotateY}deg`}],
+        transform: [{perspective: 1200}, {rotateY: `${rotateY}deg`}],
       };
     });
 
+    const isTop = stackIndex === 0;
     const categoryMeta = colors.categories[card.category];
 
     return (
@@ -221,16 +282,19 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
           pointerEvents={isTop ? 'auto' : 'none'}
           style={[
             styles.stackLayer,
-            {zIndex: 10 - stackPosition},
+            {zIndex: 10 - stackIndex},
             cardStackStyle,
           ]}>
           {/* Front Face */}
           <Animated.View
             pointerEvents={isTop && !isFlipped ? 'auto' : 'none'}
-            style={[styles.face, styles.frontFace, frontAnimatedStyle]}>
-            <Pressable
-              style={styles.frontPressable}
-              onPress={() => isTop && onFlipChange(true)}>
+            style={[
+              styles.face,
+              styles.frontFace,
+              {zIndex: isFlipped ? 0 : 1},
+              frontAnimatedStyle,
+            ]}>
+            <Pressable style={styles.frontPressable} onPress={toggleFlip}>
               <View style={styles.metaRow}>
                 <View style={[styles.pill, {backgroundColor: categoryMeta.bg}]}>
                   <Text style={[styles.pillText, {color: categoryMeta.text}]}>
@@ -272,7 +336,12 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
           {/* Back Face */}
           <Animated.View
             pointerEvents={isTop && isFlipped ? 'auto' : 'none'}
-            style={[styles.face, styles.backFace, backAnimatedStyle]}>
+            style={[
+              styles.face,
+              styles.backFace,
+              {zIndex: isFlipped ? 1 : 0},
+              backAnimatedStyle,
+            ]}>
             <View style={styles.backHeader}>
               <View style={[styles.pill, {backgroundColor: categoryMeta.bg}]}>
                 <Text style={[styles.pillText, {color: categoryMeta.text}]}>
@@ -280,10 +349,10 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
                 </Text>
               </View>
               <Pressable
-                onPress={() => isTop && onFlipChange(false)}
+                onPress={toggleFlip}
                 hitSlop={8}
                 style={styles.flipBackBtn}>
-                <Text style={styles.flipBackText}>↻ Question</Text>
+                <Text style={styles.flipBackText}>↻ Tap to flip back</Text>
               </Pressable>
             </View>
 
@@ -291,41 +360,41 @@ export const FlashCard = forwardRef<FlashCardHandle, FlashCardProps>(
               style={styles.backScroll}
               contentContainerStyle={styles.backScrollContent}
               showsVerticalScrollIndicator={false}>
-              <View style={styles.section}>
-                <Text style={styles.sectionLabel}>QUICK PITCH</Text>
-                <Text style={styles.pitchText}>{card.quickPitch}</Text>
-              </View>
-
-              <View style={styles.section}>
-                <Text style={styles.sectionLabel}>KEY POINTS</Text>
-                <View style={styles.pointsList}>
-                  {card.keyPoints.map((point, idx) => (
-                    <View key={idx} style={styles.pointRow}>
-                      <Text style={styles.bullet}>•</Text>
-                      <Text style={styles.pointText}>{point}</Text>
-                    </View>
-                  ))}
+              <Pressable onPress={toggleFlip} style={styles.backTapArea}>
+                <View style={styles.section}>
+                  <Text style={styles.sectionLabel}>QUICK PITCH</Text>
+                  <Text style={styles.pitchText}>{card.quickPitch}</Text>
                 </View>
-              </View>
 
-              <Pressable
-                onPress={() => setTrapExpanded(prev => !prev)}
-                style={styles.trapBox}>
-                <View style={styles.trapHeader}>
-                  <Text style={styles.trapTitle}>
-                    Interviewer Follow-Up Trap
-                  </Text>
-                  <Text style={styles.trapChevron}>
-                    {trapExpanded ? '−' : '+'}
-                  </Text>
+                <View style={styles.section}>
+                  <Text style={styles.sectionLabel}>KEY POINTS</Text>
+                  <View style={styles.pointsList}>
+                    {card.keyPoints.map((point, idx) => (
+                      <View key={idx} style={styles.pointRow}>
+                        <Text style={styles.bullet}>•</Text>
+                        <Text style={styles.pointText}>{point}</Text>
+                      </View>
+                    ))}
+                  </View>
                 </View>
-                {trapExpanded ? (
-                  <Text style={styles.trapBody}>{card.followUpTrap}</Text>
-                ) : (
-                  <Text style={styles.trapPrompt}>
-                    Tap to reveal likely follow-up
-                  </Text>
-                )}
+
+                <Pressable onPress={handleTrapPress} style={styles.trapBox}>
+                  <View style={styles.trapHeader}>
+                    <Text style={styles.trapTitle}>
+                      Interviewer Follow-Up Trap
+                    </Text>
+                    <Text style={styles.trapChevron}>
+                      {trapExpanded ? '−' : '+'}
+                    </Text>
+                  </View>
+                  {trapExpanded ? (
+                    <Text style={styles.trapBody}>{card.followUpTrap}</Text>
+                  ) : (
+                    <Text style={styles.trapPrompt}>
+                      Tap to reveal likely follow-up
+                    </Text>
+                  )}
+                </Pressable>
               </Pressable>
             </ScrollView>
           </Animated.View>
@@ -454,8 +523,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   backScrollContent: {
-    gap: spacing.lg,
+    flexGrow: 1,
     paddingBottom: spacing.sm,
+  },
+  backTapArea: {
+    flexGrow: 1,
+    gap: spacing.lg,
   },
   section: {
     gap: spacing.xs,
@@ -517,6 +590,7 @@ const styles = StyleSheet.create({
   swipeBadge: {
     position: 'absolute',
     top: spacing.xl,
+    zIndex: 20,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
     borderRadius: radii.pill,
