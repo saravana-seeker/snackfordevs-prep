@@ -148,7 +148,7 @@ export function HomeScreen({navigation}: Props): React.JSX.Element {
       ]}
       showsVerticalScrollIndicator={false}>
       <View style={styles.header}>
-        <Text style={styles.title}>SnackForDevs Prep</Text>
+        <Text style={styles.title}>SnackForDev</Text>
         <Text style={styles.subtitle}>SDE-2 Frontend & Mobile Interview Prep</Text>
       </View>
 

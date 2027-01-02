@@ -8,7 +8,7 @@ Log every Android build, signing, ProGuard/R8, or Play Console step or fix below
 | ------- | ------------ | ---- | ----- | ----- |
 | 1.0.0 | 1 | 2026-12-27 | Dev / Phase 1 | Implemented Warm Slate theme, MMKV v4 persistence (`createMMKV`), 30 SDE-2 flashcards (JS/React/RN), Reanimated v4 3D flip card, and Home/Study/Summary navigation. |
 | 1.0.0 | 1 | 2026-12-27 | Dev / Phase 1.5 | Added `react-native-gesture-handler` v3 (`GestureHandlerRootView`), NotebookLM-style stacked card deck, UI-thread swipe-to-rate with `scheduleOnRN`, directional indicators, and Undo support. |
-| 1.0.0 | 1 | 2026-12-27 | Dev / Phase 2 | Set display name to `SnackForDevs Prep`, added adaptive `</>` launcher icons (`#2563EB`) + PNG fallbacks, generated Play Console icon (`512x512`) and feature graphic (`1024x500`), removed `AD_ID` permission, verified edge-to-edge/release Gradle config, added `docs/index.html` Privacy Policy, and hardened `build-release-aab` CI (fail-fast secrets + artifact check + 16 KB ELF LOAD alignment check). |
+| 1.0.0 | 1 | 2027-01-02 | Dev / Phase 2 | Renamed display name to `SnackForDev` (`strings.xml`, `app.json`, `HomeScreen.tsx`, `docs/index.html`, `feature-graphic-1024x500.png`), added AndroidX SplashScreen (`androidx.core:core-splashscreen:1.2.0`, `ic_splash_logo.xml`, `Theme.App.Starting`, `installSplashScreen()` before `super.onCreate(null)`), confirmed `AD_ID` removal (`tools:node="remove"`), and verified 16 KB ELF LOAD alignment check in `build-release-aab`. |
 
 ## Phase 2 — Release Keystore, GitHub Secrets & Privacy Policy Setup
 
@@ -53,7 +53,7 @@ The `build-release-aab` workflow fails fast if any of these 4 secrets are missin
 
 ### 4. GitHub Pages Privacy Policy Checklist (`/docs`)
 
-- [ ] Replace `support@snackfordevs.dev` in `docs/index.html` with your preferred Play Console contact email (see `TODO` comment).
+- [ ] Replace `support@snackfordevs.dev` in `docs/index.html` if you use a different Play Console contact email (currently `support@snackfordev.app`).
 - [ ] In GitHub: go to **Settings → Pages**.
 - [ ] Under **Build and deployment**, set **Source** to **Deploy from a branch**.
 - [ ] Select **Branch**: `main`, **Folder**: `/docs`, then click **Save**.
